@@ -1,0 +1,56 @@
+# Judges for `process_traces judge --judge NAME`. Add a table to add a judge; nothing else changes.
+# Keys never go here: name an environment variable with api_key_env.
+#
+# backend   openai       any OpenAI-compatible /chat/completions (vLLM, SGLang, LiteLLM, hosted APIs)   mode: prompt
+#           claude_code  `claude -p`, read-only tools, run in the trace's workspace                      mode: agent
+#           codex        `codex exec --sandbox read-only`, run in the trace's workspace                  mode: agent
+#           command      any program: JSON request on stdin, verdict JSON on stdout                      mode: either
+#           mock         no model; fixed verdict; for tests and cost estimates
+#
+# external  sends traces off this machine/cluster. The runner refuses unless --allow-external.
+#           openai: inferred from base_url (localhost, private IPs, *.svc are local); others: true.
+
+[judges.mock]
+backend = "mock"
+concurrency = 16
+
+# Thinking off: the judge only classifies.
+[judges.local_qwen]
+backend = "openai"
+base_url = "http://localhost:8000/v1"
+model = "Qwen/Qwen3.8-27B"
+structured = "json_schema"
+temperature = 0.0
+max_tokens = 2048
+concurrency = 64
+timeout = 600
+extra_body = { chat_template_kwargs = { enable_thinking = false } }
+
+[judges.hosted]
+backend = "openai"
+base_url = "https://api.example.com/v1"
+model = "some-model"
+api_key_env = "JUDGE_API_KEY"
+structured = "json_schema"
+concurrency = 16
+
+[judges.claude]
+backend = "claude_code"
+model = "sonnet"
+tools = "Read,Grep,Glob"
+max_budget_usd = 1.0
+concurrency = 8
+timeout = 900
+# bare = true needs ANTHROPIC_API_KEY; the default (setting_sources = "project") works with an OAuth login
+
+[judges.codex]
+backend = "codex"
+sandbox = "read-only"
+concurrency = 4
+timeout = 900
+
+[judges.custom]
+backend = "command"
+argv = ["python", "-I", "/path/to/my_judge.py"]
+mode = "prompt"
+external = true

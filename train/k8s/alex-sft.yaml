@@ -1,0 +1,46 @@
+# One 8x MI355X node for SFT runs. Kueue's `market` queue buys the node on National Compute when this StatefulSet
+# asks for 8 GPUs; scaling it to 0 releases the node. The container only sleeps: runs are started with kubectl exec
+# (node_setup.sh, smoke.sh, run.sh). Same image and mounts as the team's trainer pods (PR 42).
+#   kubectl apply -f k8s/alex-sft.yaml                # buys a node
+#   kubectl scale statefulset alex-sft --replicas=0   # releases it
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: alex-sft
+  namespace: default
+  labels:
+    app: alex-sft
+    kueue.x-k8s.io/queue-name: default
+spec:
+  serviceName: alex-sft
+  replicas: 1
+  podManagementPolicy: Parallel
+  selector: { matchLabels: { app: alex-sft } }
+  template:
+    metadata:
+      labels:
+        app: alex-sft
+        kueue.x-k8s.io/queue-name: default
+    spec:
+      nodeSelector:
+        node-role.kubernetes.io/gpu-worker: ""
+      terminationGracePeriodSeconds: 60
+      containers:
+      - name: sft
+        image: public.ecr.aws/c0j9y8m2/skyrl-test:megatron-rocm-cda222a1
+        command: ["/bin/bash", "-lc"]
+        args: ["exec sleep infinity"]
+        resources:
+          requests: { amd.com/gpu: "8" }
+          limits:   { amd.com/gpu: "8" }
+        volumeMounts:
+        - { name: dshm,   mountPath: /dev/shm }
+        - { name: shared, mountPath: /mnt/shared }
+        - { name: nvme,   mountPath: /mnt/nvme }
+      volumes:
+      - name: dshm
+        emptyDir: { medium: Memory, sizeLimit: 32Gi }
+      - name: shared
+        hostPath: { path: /mnt/shared }
+      - name: nvme
+        hostPath: { path: /mnt/nvme }

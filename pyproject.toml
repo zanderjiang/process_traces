@@ -1,0 +1,25 @@
+[project]
+name = "process-traces"
+version = "0.1.0"
+description = "Rule checks and pluggable LLM/agent judges for agent SFT traces"
+requires-python = ">=3.11"
+dependencies = ["pyarrow>=15"]
+
+[project.optional-dependencies]
+tokens = ["tokenizers>=0.19"]
+sft = ["tokenizers>=0.19", "transformers>=4.50", "jinja2>=3.1", "numpy>=1.26"]
+
+[project.scripts]
+process_traces = "process_traces.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["process_traces*"]
+
+[tool.setuptools.package-data]
+"process_traces.judge" = ["rubrics/*.md"]
+"process_traces.vendor.process_entry" = ["LICENSE", "VENDORED.md", "SHA256SUMS"]
+"process_traces.vendor.trainstation" = ["VENDORED.md", "SHA256SUMS", "TOKENIZER.md", "make_model_dir.sh"]

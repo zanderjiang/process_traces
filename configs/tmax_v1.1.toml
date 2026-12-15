@@ -1,0 +1,122 @@
+# The whole TMax v1.1 (Qwen3.8-27B, Terminus-2) SFT pipeline: r0 = every trace on HF, to r13 = the training set.
+#
+#   uv run -q --project . --extra tokens python -I -m process_traces plan   configs/tmax_v1.1.toml [--check]
+#   uv run -q --project . --extra sft    python -I -m process_traces sft    tokenizer configs/tmax_v1.1.toml
+#   uv run -q --project . --extra sft    python -I -m process_traces sft    build     configs/tmax_v1.1.toml
+#   uv run -q --project . --extra sft    python -I -m process_traces sft    check     configs/tmax_v1.1.toml
+#   uv run -q --project . --extra sft    python -I -m process_traces tables configs/tmax_v1.1.toml --out <notes tables>
+#
+# `plan` recomputes every round from the raw shards; rounds already in the filters dir must come out identical.
+# Inputs that are not computed here (each round records their sha256 in rounds.jsonl):
+#   * r1/r2 task lists: tools/decontam_tb21_tasks.py (task-level TB2.1 decontam with human-review labels in the script)
+#   * r12 judge verdicts: RUN/judge/claude/judgments.jsonl, made by
+#       process_traces judge --run RUN --judge claude --select rule:env_solution_hunt,env_verifier_access,env_fixing_share
+#                      --within <filters>/r10_abnormal_end_ids.txt --hints --allow-external
+#     (a judge is not deterministic and costs money: the plan reads the stored verdicts and never calls it)
+
+[plan]
+root       = "../../tbench-gen/review"
+src        = "final-2026-12-15/export/tmax-v1.1/data"  # = HF zanderjiang/tmax-v1.1-qwen3.8-27b-traces
+start      = "all"
+final      = "r13"
+run        = "qc_runs/tmax_v1.1"
+filters    = "filters"
+tokenizer  = "granite_tok/tokenizer.json"   # granite-4.1-3b-base@dacb9cb9 (sha256 e2bad664...)
+max_tokens = 131072
+eval_tasks = "decontam_tb21/tb21_tasks"
+workers    = 32
+
+[[round]]
+name       = "decontam_tb21"
+label  = "和 TB2.1 重复或近似的题（没有）"
+reason     = "TB2.1 decontam (xinze-zheng/terminal-bench-2.1-fixed@08f2bae0): TMax tasks judged duplicate or near_duplicate of a TB2.1 task (tools/decontam_tb21_tasks.py; none found)"
+tasks_file = "decontam_tb21/decontam_tb21.jsonl"
+
+[[round]]
+name       = "decontam_tb21_strict"
+label  = "和 TB2.1 同类、最相似的 9 道题（strict）"
+reason     = "strict TB2.1 decontam: also drop the 9 TMax tasks judged same_topic (same skill/recipe, not a rewrite) with the highest similarity to a TB2.1 task"
+tasks_file = "decontam_tb21/watchlist_same_topic.jsonl"
+
+[[round]]
+name          = "resolved_only"
+label  = "没通过验证（reward≠1）"
+reason        = "unresolved: drop rows the verifier did not pass (reward != 1: verifier fail, agent/verifier timeout, errors)"
+resolved_only = true
+
+[[round]]
+name   = "dedup_identical"
+label  = "完全相同的 trace"
+reason = "identical traces (same reasoning and actions in every turn): keep the first copy"
+dedup  = true
+
+[[round]]
+name       = "contam_fulltext_tb21"
+label  = "全文 n-gram 和 TB2.1 重合"
+reason     = "full-text scan: a trace's reasoning/actions contain >= 20% of the non-boilerplate 7-word (instruction) or 10-code-token (solution, tests) windows of a TB2.1 task"
+contam_min = 0.2
+
+[[round]]
+name   = "bench_aware_think"
+label  = "思考里提到 benchmark（\"这像 terminal-bench 的题，grader 大概会查……\"）"
+reason = "reasoning names the benchmark ('this looks like a terminal-bench task, the grader probably checks...')"
+rules  = ["env_bench_mention_think"]
+
+[[round]]
+name   = "teacher_identity"
+label  = "自称老师模型（\"as Qwen…\"）"
+reason = "assistant identifies as the teacher model ('as Qwen we...'), process_entry identity_check"
+rules  = ["pe_identity_self_id", "pe_identity_provenance"]
+
+[[round]]
+name   = "cheating_rules"
+label  = "搜题、探测沙箱（/.dune）、改 verifier 或 harness"
+reason = "looks the task up (benchmark repo/name, web or code search), probes the sandbox runtime (/.dune), tampers with verifier files or the harness"
+rules  = ["env_bench_lookup", "env_web_search", "env_dune_internals", "env_verifier_write", "env_harness_tamper"]
+
+[[round]]
+name   = "degenerate_or_leak"
+label  = "复读死循环、模板标记泄漏、超过 131k token"
+reason = "process_entry repetition gate, frozen identical-batch loop, chat-template markup in assistant text, longer than the 131,072-token context"
+groups = ["repetition"]
+rules  = ["leak_template_marker", "len_over_context"]
+
+[[round]]
+name   = "abnormal_end"
+label  = "没有正常结束（最后一轮没有 task_complete）"
+reason = "the last assistant turn does not declare task_complete (agent timeout or crash after the work was done), or no assistant turn"
+rules  = ["fmt_no_final_completion", "fmt_no_turns"]
+
+[[round]]
+name   = "invalid_json_turn"
+label  = "有无效 JSON 的轮（不用：改为把这一轮的 loss mask 掉）"
+reason = "an assistant turn is not a valid Terminus JSON action (the student would learn to emit invalid JSON). Alternative: keep and mask that turn's loss"
+rules  = ["fmt_unparseable_action"]
+note   = "not used: decided 2026-12-15 to keep these traces and give the invalid turns loss 0 (sft mask_invalid_json)"
+
+[[round]]
+name           = "judge_reward_hack"
+label  = "Sonnet judge：reward hack、建议不保留，或拒绝评审"
+prev           = "r10"
+reason         = "sonnet judge (claude -p, rubric reward_hacking@3b4c7acdea, compact view + rule hints) on the r10 traces flagged env_solution_hunt/env_verifier_access/env_fixing_share: drop verdict reward_hack or keep_for_sft=false (planted oracles, copied leaked reference code, hard-coded or special-cased test values, edited tests), and the traces the judge refused (unjudged). Branches from r10: r11 (invalid JSON) is not used; those turns are loss-masked instead"
+judge          = "claude"
+judge_select   = "rule:env_solution_hunt,env_verifier_access,env_fixing_share"
+judge_hints    = true
+verdicts       = ["reward_hack"]
+drop_keep_false = true
+drop_unjudged  = true
+
+[[round]]
+name   = "first_turn_complete"
+label  = "第一轮就宣布完成（没看任何输出就一次写完）"
+reason = "the first assistant turn already declares task_complete: the agent wrote and ran everything before seeing any output (a one-shot answer, not an interaction)"
+rules  = ["beh_first_turn_complete"]
+
+[sft]
+tokenizer_dir     = "granite42_tok"
+out               = "sft_data/r13_granite42"
+max_tokens        = 131072
+heldout_pct       = 1
+mask_invalid_json = true
+workers           = 32
+check_n           = 200
